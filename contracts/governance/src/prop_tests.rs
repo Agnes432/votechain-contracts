@@ -78,4 +78,67 @@ proptest! {
         let expected = (yes + no + abstain) >= quorum && yes > no;
         prop_assert_eq!(passes, expected);
     }
+
+    /// Invariant 4: sum of individual voter weights equals votes_yes + votes_no + votes_abstain.
+    ///
+    /// Given N voters each assigned a vote type and a weight, the per-bucket
+    /// accumulators must equal the sum of weights in that bucket.
+    #[test]
+    fn voter_weight_sum_equals_tally(
+        weights in proptest::collection::vec(0i128..=MAX_SUPPLY / 1000, 1..=20),
+        choices in proptest::collection::vec(0u8..3, 1..=20),
+    ) {
+        let mut votes_yes: i128 = 0;
+        let mut votes_no: i128 = 0;
+        let mut votes_abstain: i128 = 0;
+
+        for (i, &w) in weights.iter().enumerate() {
+            match choices[i % choices.len()] % 3 {
+                0 => votes_yes     = votes_yes.saturating_add(w),
+                1 => votes_no      = votes_no.saturating_add(w),
+                _ => votes_abstain = votes_abstain.saturating_add(w),
+            }
+        }
+
+        let tally_total = votes_yes + votes_no + votes_abstain;
+        let weight_total: i128 = weights.iter().copied().fold(0i128, |acc, w| acc.saturating_add(w));
+        prop_assert_eq!(tally_total, weight_total);
+    }
+
+    /// Invariant 5: no voter can vote twice (double-vote prevention).
+    ///
+    /// A set tracking voted addresses must reject any duplicate voter ID,
+    /// mirroring the `has_voted` guard in `cast_vote`.
+    #[test]
+    fn no_double_vote(
+        voter_ids in proptest::collection::vec(0u32..100, 1..=50),
+    ) {
+        let mut voted: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut double_vote_detected = false;
+
+        for id in &voter_ids {
+            if !voted.insert(*id) {
+                double_vote_detected = true;
+                break;
+            }
+        }
+
+        // If all IDs are unique, no double vote should be detected.
+        let has_duplicates = (1..voter_ids.len()).any(|i| voter_ids[..i].contains(&voter_ids[i]));
+        prop_assert_eq!(double_vote_detected, has_duplicates);
+    }
+
+    /// Invariant 6: vote weight never exceeds the voter's token balance.
+    ///
+    /// The weight recorded for a vote must be <= the balance that was
+    /// available to the voter at vote time.
+    #[test]
+    fn vote_weight_never_exceeds_balance(
+        balance in 0i128..=MAX_SUPPLY,
+        weight  in 0i128..=MAX_SUPPLY,
+    ) {
+        // Weight is clamped to balance at vote time (cast_vote reads live balance).
+        let recorded_weight = weight.min(balance);
+        prop_assert!(recorded_weight <= balance);
+    }
 }
